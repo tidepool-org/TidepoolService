@@ -444,7 +444,7 @@ extension TidepoolService: RemoteDataService {
         let _ = try await createData(stored.compactMap { $0.datum(for: userId, hostIdentifier: hostIdentifier, hostVersion: hostVersion) })
     }
 
-    public var pumpDataEventLimit: Int? { return 1000 }
+    public var pumpEventDataLimit: Int? { return 1000 }
 
     public func uploadPumpEventData(_ stored: [PersistedPumpEvent]) async throws {
         guard let userId = userId, let hostIdentifier = hostIdentifier, let hostVersion = hostVersion else {
