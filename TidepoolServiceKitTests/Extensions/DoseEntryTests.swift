@@ -606,21 +606,38 @@ class DoseEntryDataTests: XCTestCase {
 }
 
 class DoseEntrySelectorTests: XCTestCase {
-    func testSelectorBasal() {
-        let doseEntry = DoseEntry(type: .basal,
-                                  startDate: Self.dateFormatter.date(from: "2020-01-02T03:00:23Z")!,
-                                  endDate: Self.dateFormatter.date(from: "2020-01-02T03:25:23Z")!,
-                                  value: 0.75,
-                                  unit: .units,
-                                  decisionId: nil,
-                                  deliveredUnits: nil,
-                                  description: "Test Basal Dose",
-                                  syncIdentifier: "18CF3948-0B3D-4B12-8BFE-14986B0E6784",
-                                  scheduledBasalRate: LoopQuantity(unit: .internationalUnitsPerHour, doubleValue: 2.0),
-                                  insulinType: .novolog,
-                                  automatic: true,
-                                  manuallyEntered: false)
+    func testSelectorBasalAutomatic() {
+        let doseEntry = basalDoseEntry(automatic: true)
+        XCTAssertEqual(doseEntry.selectors, [TDatum.Selector(origin: TDatum.Selector.Origin(id: "ab0a722d639669875017a899a5214677:basal/automated"))])
+    }
+
+    func testSelectorBasalManual() {
+        let doseEntry = basalDoseEntry(automatic: false)
         XCTAssertEqual(doseEntry.selectors, [TDatum.Selector(origin: TDatum.Selector.Origin(id: "ab0a722d639669875017a899a5214677:basal/scheduled"))])
+    }
+
+    func testSelectorBasalMatchesUploadedDatum() {
+        for automatic in [true, false, nil] {
+            let doseEntry = basalDoseEntry(automatic: automatic)
+            let data = doseEntry.data(for: "2B03D96C-6F5D-4140-99CD-80C3E64D6011", hostIdentifier: "com.apple.dt.xctest.tool", hostVersion: "1.0.0")
+            XCTAssertEqual(doseEntry.selectors.map { $0.origin?.id }, data.map { $0.origin?.id }, "automatic: \(String(describing: automatic))")
+        }
+    }
+
+    private func basalDoseEntry(automatic: Bool?) -> DoseEntry {
+        DoseEntry(type: .basal,
+                  startDate: Self.dateFormatter.date(from: "2020-01-02T03:00:23Z")!,
+                  endDate: Self.dateFormatter.date(from: "2020-01-02T03:25:23Z")!,
+                  value: 0.75,
+                  unit: .units,
+                  decisionId: nil,
+                  deliveredUnits: nil,
+                  description: "Test Basal Dose",
+                  syncIdentifier: "18CF3948-0B3D-4B12-8BFE-14986B0E6784",
+                  scheduledBasalRate: LoopQuantity(unit: .internationalUnitsPerHour, doubleValue: 2.0),
+                  insulinType: .novolog,
+                  automatic: automatic,
+                  manuallyEntered: false)
     }
 
     func testSelectorBolusManuallyEntered() {
@@ -863,10 +880,60 @@ class DoseEntrySelectorTests: XCTestCase {
 
         let result = doses.overlayAutomationHistory(automationHistory)
 
-        XCTAssertEqual(result.count, 1)
-        XCTAssertEqual(result[0].deliveredUnits!, 1, accuracy: 0.001)
+        XCTAssertEqual(result.count, 2)
+        XCTAssertEqual(result[0].deliveredUnits!, 0.5, accuracy: 0.001)
         XCTAssertEqual(result[0].automatic, false)
-        XCTAssertEqual(result[0].duration, TimeInterval(hours: 1))
+        XCTAssertEqual(result[0].duration, TimeInterval(minutes: 30))
+        XCTAssertFalse(result[0].isMutable)
+        XCTAssertEqual(result[1].deliveredUnits!, 0.5, accuracy: 0.001)
+        XCTAssertEqual(result[1].automatic, true)
+        XCTAssertEqual(result[1].duration, TimeInterval(minutes: 30))
+        XCTAssertTrue(result[1].isMutable)
+    }
+
+    // LOOP-5321: closed loop turned off while a scheduled basal is in progress
+    func testOverlayAutomationHistory_MutableDoseStartedBeforeAutomationDisabled() {
+        let toggle = Date()
+        let doses: [DoseEntry] = [
+            DoseEntry(type: .basal, startDate: toggle.addingTimeInterval(-2), endDate: toggle.addingTimeInterval(.hours(3)), value: 1.0, unit: .unitsPerHour, decisionId: nil, syncIdentifier: "BasalRateSchedule test", automatic: nil, manuallyEntered: false, isMutable: true)
+        ]
+        let automationHistory: [AbsoluteScheduleValue<Bool>] = [
+            AbsoluteScheduleValue(startDate: toggle.addingTimeInterval(-2), endDate: toggle, value: true),
+            AbsoluteScheduleValue(startDate: toggle, endDate: toggle.addingTimeInterval(.hours(3)), value: false)
+        ]
+
+        let result = doses.overlayAutomationHistory(automationHistory)
+
+        XCTAssertEqual(result.count, 2)
+        XCTAssertEqual(result[0].automatic, true)
+        XCTAssertEqual(result[0].endDate, toggle)
+        XCTAssertFalse(result[0].isMutable)
+        XCTAssertEqual(result[1].automatic, false)
+        XCTAssertEqual(result[1].startDate, toggle)
+        XCTAssertTrue(result[1].isMutable)
+    }
+
+    // Segments uploaded while a dose is mutable must keep their identity once it is finalized, so the backend updates them in place
+    func testOverlayAutomationHistory_MutableDoseSegmentsMatchFinalizedDose() {
+        let now = Date()
+        let automationHistory: [AbsoluteScheduleValue<Bool>] = [
+            AbsoluteScheduleValue(startDate: now, endDate: now.addingTimeInterval(1200), value: true),
+            AbsoluteScheduleValue(startDate: now.addingTimeInterval(1200), endDate: now.addingTimeInterval(2400), value: false),
+            AbsoluteScheduleValue(startDate: now.addingTimeInterval(2400), endDate: now.addingTimeInterval(3600), value: true)
+        ]
+        let mutableDose = DoseEntry(type: .basal, startDate: now, endDate: now.addingTimeInterval(3600), value: 1.0, unit: .unitsPerHour, decisionId: nil, syncIdentifier: "test", automatic: nil, manuallyEntered: false, isMutable: true)
+        var finalizedDose = mutableDose
+        finalizedDose.isMutable = false
+        finalizedDose.deliveredUnits = 1.0
+
+        let mutableResult = [mutableDose].overlayAutomationHistory(automationHistory)
+        let finalizedResult = [finalizedDose].overlayAutomationHistory(automationHistory)
+
+        XCTAssertEqual(mutableResult.count, 3)
+        XCTAssertEqual(mutableResult.map { $0.syncIdentifier }, finalizedResult.map { $0.syncIdentifier })
+        XCTAssertEqual(mutableResult.map { $0.startDate }, finalizedResult.map { $0.startDate })
+        XCTAssertEqual(mutableResult.map { $0.automatic }, finalizedResult.map { $0.automatic })
+        XCTAssertEqual(mutableResult.map { $0.isMutable }, [false, false, true])
     }
 
 
