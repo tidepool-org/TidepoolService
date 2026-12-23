@@ -291,7 +291,12 @@ extension DoseEntry {
 
         switch type {
         case .basal:
-            return [datumSelector(for: TScheduledBasalDatum.self)]
+            // Must match the datum type chosen in dataForBasal
+            if automatic != true {
+                return [datumSelector(for: TScheduledBasalDatum.self)]
+            } else {
+                return [datumSelector(for: TAutomatedBasalDatum.self)]
+            }
         case .bolus:
             if manuallyEntered {
                 return [datumSelector(for: TInsulinDatum.self)]
@@ -448,6 +453,8 @@ extension Collection where Element == DoseEntry {
     /// - Parameters:
     ///   - automationHistory: A history of automation periods.
     /// - Returns: An array of doses, with the automation flag set based on automation history. Doses will be split if the automation state changes mid-dose.
+    ///   Mutable doses are split the same way, so each segment keeps the sync identifier it will have once the dose is finalized; every segment but the
+    ///   last is marked immutable, as its end date is known.
 
     public func overlayAutomationHistory(
         _ automationHistory: [AbsoluteScheduleValue<Bool>]
@@ -473,15 +480,11 @@ extension Collection where Element == DoseEntry {
             for period in automation {
                 if period.endDate > dose.startDate && period.startDate < dose.endDate {
                     var newDose = dose
-
-                    if dose.isMutable {
-                        newDose.automatic = period.value
-                        newEntries.append(newDose)
-                        return
-                    }
-
                     newDose.startDate = Swift.max(period.startDate, dose.startDate)
                     newDose.endDate = Swift.min(period.endDate, dose.endDate)
+                    if dose.isMutable && newDose.endDate < dose.endDate {
+                        newDose.isMutable = false
+                    }
                     if let delivered = dose.deliveredUnits {
                         if dose.duration == 0 || delivered == 0 {
                             newDose.deliveredUnits = dose.deliveredUnits
